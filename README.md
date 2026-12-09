@@ -1,6 +1,6 @@
-# Airline Reservation API
+# Airline Reservation 
 
-A small portfolio project for flight search and seat reservations. It uses FastAPI, SQLAlchemy 2, PostgreSQL, Pydantic, Alembic, pytest, and Docker Compose.
+A small  project for flight search and seat reservations. It uses FastAPI, SQLAlchemy 2, PostgreSQL, Pydantic, Alembic, pytest, and Docker Compose.
 
 ## Architecture and folders
 
