@@ -9,13 +9,27 @@ from app.security import token_subject
 bearer = HTTPBearer(auto_error=False)
 
 
-def current_user(credentials: HTTPAuthorizationCredentials | None = Depends(bearer),
-                 db: Session = Depends(get_db)) -> User:
+def optional_user(
+    credentials: HTTPAuthorizationCredentials | None = Depends(bearer),
+    db: Session = Depends(get_db),
+) -> User | None:
     subject = token_subject(credentials.credentials) if credentials else None
-    user = db.get(User, int(subject)) if subject and subject.isdigit() else None
+    if subject and subject.isdigit():
+        return db.get(User, int(subject))
+    return None
+
+
+def current_user(
+    credentials: HTTPAuthorizationCredentials | None = Depends(bearer),
+    db: Session = Depends(get_db),
+) -> User:
+    user = optional_user(credentials, db)
     if user is None:
-        raise HTTPException(status_code=401, detail="Invalid or missing access token",
-                            headers={"WWW-Authenticate": "Bearer"})
+        raise HTTPException(
+            status_code=401,
+            detail="Invalid or missing access token",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
     return user
 
 

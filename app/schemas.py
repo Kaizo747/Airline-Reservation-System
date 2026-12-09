@@ -1,5 +1,7 @@
 from datetime import datetime
 from decimal import Decimal
+from typing import Literal
+
 from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator, model_validator
 
 
@@ -110,6 +112,29 @@ class SeatAvailability(BaseModel):
     is_available: bool
 
 
+class SeatMapItem(BaseModel):
+    seat_number: int
+    seat_label: str
+    row: int
+    column: str
+    status: Literal["available", "held", "booked"]
+    is_available: bool
+    held_by_me: bool = False
+    hold_expires_at: datetime | None = None
+
+
+class SeatHoldCreate(BaseModel):
+    seat_number: int = Field(gt=0)
+    ttl_seconds: int = Field(default=300, ge=30, le=900)
+
+
+class SeatHoldOut(BaseModel):
+    flight_id: int
+    seat_number: int
+    seat_label: str
+    expires_at: datetime
+
+
 class BookingCreate(BaseModel):
     flight_id: int = Field(gt=0)
     seat_number: int = Field(gt=0)
@@ -117,16 +142,45 @@ class BookingCreate(BaseModel):
 
 class BookingOut(BaseModel):
     id: int
+    booking_reference: str
     flight_id: int
     flight_number: str
     origin_code: str
     destination_code: str
+    departure_at: datetime
+    arrival_at: datetime
     seat_number: int
+    seat_label: str
+    price_paid: Decimal
     status: str
     booked_at: datetime
+    cancelled_at: datetime | None = None
 
 
 class PassengerOut(BookingOut):
     user_id: int
     full_name: str
     email: EmailStr
+
+
+class FlightAnalytics(BaseModel):
+    flight_id: int
+    flight_number: str
+    route: str
+    status: str
+    seat_capacity: int
+    confirmed_bookings: int
+    active_holds: int
+    occupancy_rate: float
+    revenue: Decimal
+
+
+class AdminAnalyticsOut(BaseModel):
+    total_flights: int
+    scheduled_flights: int
+    total_confirmed_bookings: int
+    total_cancelled_bookings: int
+    active_seat_holds: int
+    total_revenue: Decimal
+    average_occupancy_rate: float
+    flights: list[FlightAnalytics]

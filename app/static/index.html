@@ -1,0 +1,352 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>SkyLedger — Airline Reservation &amp; Concurrency Console</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">✈</div>
+        <div>
+          <div class="brand-title">SkyLedger</div>
+          <div class="brand-sub">Transactional Airline Reservation Engine</div>
+        </div>
+      </div>
+
+      <nav class="nav-tabs" role="tablist">
+        <button class="nav-tab active" data-tab="search" role="tab">Book Flights</button>
+        <button class="nav-tab" data-tab="trips" role="tab">My Trips &amp; PNR</button>
+        <button class="nav-tab" data-tab="lab" role="tab">Concurrency Lab</button>
+        <button class="nav-tab" data-tab="admin" role="tab">Flight Ops</button>
+      </nav>
+
+      <div class="auth-controls" id="authControls"></div>
+    </div>
+  </header>
+
+  <main class="container">
+    <!-- Toast / Notification Banner -->
+    <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+
+    <!-- TAB 1: SEARCH & SEAT MAP -->
+    <section id="tab-search" class="tab-panel active">
+      <div class="hero-card">
+        <div class="hero-copy">
+          <span class="pill-badge">FastAPI · SQLAlchemy 2 · PostgreSQL Row Locks</span>
+          <h1>Search flights &amp; lock seats atomically</h1>
+          <p>Select a seat to acquire a 5-minute TTL checkout hold, then confirm with an idempotent booking key to mint a PNR boarding pass.</p>
+        </div>
+
+        <form id="searchForm" class="search-grid">
+          <div class="field">
+            <label for="originSelect">Origin</label>
+            <select id="originSelect" name="origin">
+              <option value="">Any Origin</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="destSelect">Destination</label>
+            <select id="destSelect" name="destination">
+              <option value="">Any Destination</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="travelDate">Travel Date (UTC)</label>
+            <input type="date" id="travelDate" name="travel_date" />
+          </div>
+          <div class="search-actions">
+            <button type="submit" class="btn btn-primary">Search Flights</button>
+            <button type="button" id="resetSearchBtn" class="btn btn-ghost">Show All</button>
+          </div>
+        </form>
+      </div>
+
+      <div class="workspace-grid">
+        <!-- Flight List -->
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2>Available Flights</h2>
+              <p class="muted" id="flightsSubtitle">Loading scheduled routes…</p>
+            </div>
+            <span class="mono-tag" id="flightCountTag">0 routes</span>
+          </div>
+          <div id="flightsList" class="flights-list"></div>
+        </div>
+
+        <!-- Interactive Seat Map & Checkout -->
+        <div class="card seat-panel">
+          <div class="card-header">
+            <div>
+              <h2 id="seatPanelTitle">Cabin Seat Map</h2>
+              <p class="muted" id="seatPanelSubtitle">Choose a flight to inspect live seat inventory.</p>
+            </div>
+            <span id="holdTimerBadge" class="timer-badge hidden">Hold: 05:00</span>
+          </div>
+
+          <div id="seatMapContainer" class="seat-map-empty">
+            <div class="empty-state">
+              <div class="empty-icon">💺</div>
+              <p>Select any flight on the left to load its live 2×2 cabin layout.</p>
+            </div>
+          </div>
+
+          <div id="checkoutBar" class="checkout-bar hidden">
+            <div class="checkout-summary">
+              <div>
+                <div class="muted small">Selected Seat</div>
+                <strong id="selectedSeatText" class="mono">—</strong>
+              </div>
+              <div>
+                <div class="muted small">Fare Snapshot</div>
+                <strong id="selectedFareText" class="mono">$0.00</strong>
+              </div>
+              <div>
+                <div class="muted small">Idempotency-Key</div>
+                <code id="idempotencyPreview" class="mono small-code">—</code>
+              </div>
+            </div>
+            <div class="checkout-buttons">
+              <button type="button" id="releaseHoldBtn" class="btn btn-ghost">Release Hold</button>
+              <button type="button" id="confirmBookingBtn" class="btn btn-primary">Confirm Booking</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 2: MY TRIPS & PNR -->
+    <section id="tab-trips" class="tab-panel">
+      <div class="card">
+        <div class="card-header wrap">
+          <div>
+            <h2>My Reservations &amp; PNR Lookup</h2>
+            <p class="muted">View confirmed boarding passes, inspect fare snapshots, or cancel bookings to immediately release seats.</p>
+          </div>
+          <form id="pnrLookupForm" class="inline-form">
+            <input type="text" id="pnrInput" placeholder="Enter 6-char PNR (e.g. K7M9P2)" maxlength="8" class="mono uppercase-input" />
+            <button type="submit" class="btn btn-secondary">Lookup PNR</button>
+            <button type="button" id="refreshTripsBtn" class="btn btn-ghost">Refresh</button>
+          </form>
+        </div>
+        <div id="tripsContainer"></div>
+      </div>
+    </section>
+
+    <!-- TAB 3: CONCURRENCY LAB -->
+    <section id="tab-lab" class="tab-panel">
+      <div class="lab-grid">
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2>Parallel Seat Race Simulator</h2>
+              <p class="muted">Fires 5 simultaneous <code>POST /bookings</code> requests against the same seat to demonstrate transactional isolation &amp; uniqueness constraints.</p>
+            </div>
+          </div>
+          <div class="lab-form">
+            <div class="field">
+              <label for="labFlightSelect">Target Flight</label>
+              <select id="labFlightSelect"></select>
+            </div>
+            <div class="field">
+              <label for="labSeatInput">Target Seat Number</label>
+              <input type="number" id="labSeatInput" min="1" value="1" />
+            </div>
+            <button type="button" id="runRaceBtn" class="btn btn-primary">Fire 5 Parallel Requests</button>
+          </div>
+          <div id="raceResults" class="lab-results">
+            <p class="muted small">Sign in (or click Demo Customer in the header) and run the simulation to inspect HTTP status codes, latencies, and request IDs.</p>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2>Idempotency Replay Tester</h2>
+              <p class="muted">Sends two identical <code>POST /bookings</code> requests sharing the same <code>Idempotency-Key</code> header to prove safe network retries.</p>
+            </div>
+          </div>
+          <div class="lab-form">
+            <div class="field">
+              <label for="idemSeatInput">Available Seat Number</label>
+              <input type="number" id="idemSeatInput" min="1" value="2" />
+            </div>
+            <button type="button" id="runIdemBtn" class="btn btn-secondary">Send Duplicate Retry (Same Key)</button>
+          </div>
+          <div id="idemResults" class="lab-results">
+            <p class="muted small">Expect Request #1 → <code>201 Created</code> and Request #2 → <code>201 Created</code> with <code>X-Idempotent-Replay: true</code> and the identical PNR.</p>
+          </div>
+        </div>
+      </div>
+
+      <div class="card architecture-card">
+        <h3>Backend Engineering Guarantees</h3>
+        <div class="pillars-grid">
+          <div class="pillar">
+            <div class="pillar-title">1. Pessimistic Row Locking</div>
+            <p><code>SELECT ... FOR UPDATE</code> serializes concurrent seat transactions per row in PostgreSQL before checking booking/hold state.</p>
+          </div>
+          <div class="pillar">
+            <div class="pillar-title">2. Partial Unique Index</div>
+            <p><code>uq_confirmed_booking_per_seat</code> enforces at most one <code>confirmed</code> booking per seat at the database layer while preserving cancelled history.</p>
+          </div>
+          <div class="pillar">
+            <div class="pillar-title">3. TTL Checkout Holds</div>
+            <p><code>seat_holds</code> reserves seats for 5 minutes during checkout; expired holds are atomically evicted by the next lock holder.</p>
+          </div>
+          <div class="pillar">
+            <div class="pillar-title">4. Idempotent Retries</div>
+            <p><code>idempotency_records</code> hashes payloads per <code>(user_id, Idempotency-Key)</code> inside the booking transaction to prevent duplicate charges.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 4: ADMIN OPS -->
+    <section id="tab-admin" class="tab-panel">
+      <div id="adminGate" class="card hidden">
+        <div class="empty-state">
+          <div class="empty-icon">🛡️</div>
+          <h3>Administrator Access Required</h3>
+          <p class="muted">Sign in with an admin account or click <strong>Demo Admin</strong> in the header to view fleet analytics, create flights, and inspect manifests.</p>
+          <button type="button" id="quickAdminBtn" class="btn btn-primary">Sign In as Demo Admin</button>
+        </div>
+      </div>
+
+      <div id="adminWorkspace" class="hidden">
+        <div class="kpi-grid" id="adminKpis"></div>
+
+        <div class="admin-split">
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h2>Fleet Schedule &amp; Load Factors</h2>
+                <p class="muted">Click a flight to inspect its passenger manifest or cancel departures.</p>
+              </div>
+              <button type="button" id="refreshAdminBtn" class="btn btn-ghost">Refresh</button>
+            </div>
+            <div id="adminFlightsTable"></div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h2>Schedule New Flight</h2>
+                <p class="muted">Automatically generates numbered cabin seats.</p>
+              </div>
+            </div>
+            <form id="createFlightForm" class="stack-form">
+              <div class="form-row">
+                <div class="field">
+                  <label>Flight #</label>
+                  <input type="text" name="flight_number" placeholder="SL707" required />
+                </div>
+                <div class="field">
+                  <label>Capacity</label>
+                  <input type="number" name="seat_capacity" min="4" max="200" value="24" required />
+                </div>
+              </div>
+              <div class="form-row">
+                <div class="field">
+                  <label>Origin</label>
+                  <select name="origin_code" id="adminOriginSelect" required></select>
+                </div>
+                <div class="field">
+                  <label>Destination</label>
+                  <select name="destination_code" id="adminDestSelect" required></select>
+                </div>
+              </div>
+              <div class="form-row">
+                <div class="field">
+                  <label>Departure (UTC)</label>
+                  <input type="datetime-local" name="departure_at" required />
+                </div>
+                <div class="field">
+                  <label>Arrival (UTC)</label>
+                  <input type="datetime-local" name="arrival_at" required />
+                </div>
+              </div>
+              <div class="field">
+                <label>Ticket Price (USD)</label>
+                <input type="number" name="price" step="0.01" min="0" value="249.00" required />
+              </div>
+              <button type="submit" class="btn btn-primary">Create Flight</button>
+            </form>
+          </div>
+        </div>
+
+        <div id="manifestCard" class="card hidden">
+          <div class="card-header">
+            <div>
+              <h2 id="manifestTitle">Passenger Manifest</h2>
+              <p class="muted">Confirmed and historical bookings for selected flight.</p>
+            </div>
+            <button type="button" id="closeManifestBtn" class="btn btn-ghost">Close</button>
+          </div>
+          <div id="manifestBody"></div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- AUTH MODAL -->
+  <div id="authModal" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-backdrop" id="authModalBackdrop"></div>
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3 id="authModalTitle">Sign In to SkyLedger</h3>
+        <button type="button" id="closeAuthModal" class="btn-icon">✕</button>
+      </div>
+      <div class="auth-mode-switch">
+        <button type="button" class="mode-btn active" data-mode="login">Sign In</button>
+        <button type="button" class="mode-btn" data-mode="register">Create Account</button>
+      </div>
+      <form id="authForm" class="stack-form">
+        <div class="field hidden" id="fullNameField">
+          <label for="authFullName">Full Name</label>
+          <input type="text" id="authFullName" placeholder="Alex Rivera" />
+        </div>
+        <div class="field">
+          <label for="authEmail">Email</label>
+          <input type="email" id="authEmail" placeholder="you@example.com" required />
+        </div>
+        <div class="field">
+          <label for="authPassword">Password</label>
+          <input type="password" id="authPassword" placeholder="Minimum 8 characters" required />
+        </div>
+        <button type="submit" class="btn btn-primary" id="authSubmitBtn">Sign In</button>
+      </form>
+    </div>
+  </div>
+
+  <!-- BOARDING PASS MODAL -->
+  <div id="passModal" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-backdrop" id="passModalBackdrop"></div>
+    <div class="modal-card boarding-pass-card">
+      <div class="modal-header">
+        <h3>Digital Boarding Pass</h3>
+        <button type="button" id="closePassModal" class="btn-icon">✕</button>
+      </div>
+      <div id="boardingPassContent"></div>
+    </div>
+  </div>
+
+  <!-- LIVE API TELEMETRY BAR -->
+  <footer class="telemetry-bar">
+    <div class="telemetry-inner">
+      <span class="telemetry-label">API TELEMETRY</span>
+      <span id="telemetryText" class="mono">Ready — OpenAPI docs at <a href="/docs" target="_blank">/docs</a></span>
+      <a href="/docs" target="_blank" class="telemetry-link">Swagger UI ↗</a>
+    </div>
+  </footer>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

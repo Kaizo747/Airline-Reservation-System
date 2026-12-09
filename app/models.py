@@ -1,4 +1,5 @@
 from datetime import datetime, timezone
+from decimal import Decimal
 
 from sqlalchemy import (Boolean, CheckConstraint, DateTime, ForeignKey, Index,
                         Integer, Numeric, String, UniqueConstraint, text)
@@ -44,7 +45,7 @@ class Flight(Base):
     destination_id: Mapped[int] = mapped_column(ForeignKey("airports.id"))
     departure_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
     arrival_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
-    price: Mapped[float] = mapped_column(Numeric(10, 2))
+    price: Mapped[Decimal] = mapped_column(Numeric(10, 2))
     seat_capacity: Mapped[int] = mapped_column(Integer)
     status: Mapped[str] = mapped_column(String(20), default="scheduled", index=True)
     origin: Mapped[Airport] = relationship(foreign_keys=[origin_id])
@@ -60,6 +61,18 @@ class Seat(Base):
     seat_number: Mapped[int] = mapped_column(Integer)
     flight: Mapped[Flight] = relationship(back_populates="seats")
     bookings: Mapped[list["Booking"]] = relationship(back_populates="seat")
+    hold: Mapped["SeatHold | None"] = relationship(back_populates="seat", uselist=False, cascade="all, delete-orphan")
+
+
+class SeatHold(Base):
+    __tablename__ = "seat_holds"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    seat_id: Mapped[int] = mapped_column(ForeignKey("seats.id", ondelete="CASCADE"), unique=True, index=True)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    user: Mapped[User] = relationship()
+    seat: Mapped[Seat] = relationship(back_populates="hold")
 
 
 class Booking(Base):
@@ -70,9 +83,24 @@ class Booking(Base):
         CheckConstraint("status IN ('confirmed', 'cancelled')", name="valid_booking_status"),
     )
     id: Mapped[int] = mapped_column(primary_key=True)
+    booking_reference: Mapped[str] = mapped_column(String(8), unique=True, index=True)
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
     seat_id: Mapped[int] = mapped_column(ForeignKey("seats.id"), index=True)
+    price_paid: Mapped[Decimal] = mapped_column(Numeric(10, 2))
     status: Mapped[str] = mapped_column(String(20), default="confirmed", index=True)
     booked_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    cancelled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     user: Mapped[User] = relationship(back_populates="bookings")
     seat: Mapped[Seat] = relationship(back_populates="bookings")
+
+
+class IdempotencyRecord(Base):
+    __tablename__ = "idempotency_records"
+    __table_args__ = (UniqueConstraint("user_id", "idempotency_key", name="uq_idempotency_user_key"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    idempotency_key: Mapped[str] = mapped_column(String(128))
+    request_hash: Mapped[str] = mapped_column(String(64))
+    booking_id: Mapped[int] = mapped_column(ForeignKey("bookings.id", ondelete="CASCADE"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    booking: Mapped[Booking] = relationship()

@@ -1,47 +1,135 @@
-# Airline Reservation 
+# SkyLedger — Airline Reservation & Ops Platform
 
-A small  project for flight search and seat reservations. It uses FastAPI, SQLAlchemy 2, PostgreSQL, Pydantic, Alembic, pytest, and Docker Compose.
+A transactional airline reservation system built with **FastAPI**, **SQLAlchemy 2.0**, **PostgreSQL**, **Alembic**, and **Docker Compose**, paired with an interactive web console for live cabin seat maps, TTL checkout holds, digital PNR boarding passes, concurrency stress-testing, and fleet analytics.
 
-## Architecture and folders
+---
 
-HTTP endpoints live in `app/api`; request/response validation lives in `app/schemas`; persistence models and database setup live in `app/models.py` and `app/database.py`; `app/services/reservations.py` contains the transactional booking rules. Alembic migrations are under `migrations/`. Tests use an isolated SQLite database for quick local runs, while Compose runs the app against PostgreSQL.
+## Key Engineering Highlights
 
-## Data model
+- **Zero Double-Booking Under Concurrency**: Combines pessimistic row-level locking (`SELECT ... FOR UPDATE` on `seats`) with a database-enforced partial unique index (`uq_confirmed_booking_per_seat` where `status = 'confirmed'`) so cancelled seats remain auditable while simultaneous seat races serialize cleanly (`1 × 201 Created`, `N-1 × 409 Conflict`).
+- **TTL Checkout Seat Holds**: `POST /flights/{id}/holds` acquires a time-bounded checkout lock (`seat_holds`) with automatic atomic eviction once `expires_at` passes.
+- **Idempotent Booking API**: Supports client-supplied `Idempotency-Key` headers backed by SHA-256 request payload hashing (`idempotency_records`) inside the same transaction—returning `X-Idempotent-Replay: true` on safe network retries and `409 Conflict` on mismatched payload reuse.
+- **PNR Generation & Fare Snapshots**: Issues unique 6-character Passenger Name Records (`booking_reference`) and captures `price_paid` at booking time so downstream admin fare adjustments never alter historical receipts.
+- **Observability & Telemetry**: HTTP middleware injects `X-Request-ID` and `X-Process-Time-Ms` response headers, emits structured JSON request logs, and exposes a database-verified `/health` check and `/admin/analytics` load-factor aggregation endpoint.
+- **Interactive Web Console (`/`)**: Zero-build-step frontend served directly by FastAPI featuring a 2×2 cabin seat map, live hold countdown timer, SVG boarding pass modal, one-click demo accounts, an Admin Ops dashboard, and a browser-based **Concurrency Lab** to trigger 5× parallel booking races live.
 
-- `users`: customer/admin identity, hashed password, role.
-- `airports`: unique IATA code and display/location details.
-- `flights`: origin/destination airports, UTC schedule, price, capacity, and status.
-- `seats`: one row per numbered seat on a flight, unique by `(flight_id, seat_number)`.
-- `bookings`: customer, seat, status, and booking time. A PostgreSQL partial unique index permits only one confirmed booking per seat while retaining canceled history.
+---
 
-Flight timestamps are stored with timezone information and the search date is interpreted as a UTC calendar date to keep this student project predictable.
+## Architecture
 
-## Booking flow and concurrency
+```mermaid
+flowchart LR
+    Client["Web UI / API Client"] -->|JWT + Idempotency-Key| MW["Observability Middleware (X-Request-ID, Timing, JSON Logs)"]
+    MW --> API["FastAPI Routers (auth, flights, bookings, admin)"]
+    API --> Service["Reservation Service (Row Locks, TTL Holds, PNR, Idempotency)"]
+    Service --> DB[("PostgreSQL 16 (Partial Unique Index & Row Locks)")]
+```
 
-The customer selects a flight and seat number. The service starts a transaction and locks the seat row with `SELECT ... FOR UPDATE`, checks that the flight is bookable and the seat has no confirmed booking, then inserts the booking. Cancellation locks the same seat and changes the booking status in the same transaction. PostgreSQL serializes these operations per seat; the partial unique index is the final guard if two requests race. A second simultaneous attempt receives HTTP 409.
+### Booking & Seat-Lock Flow
 
-## Run locally
+```mermaid
+sequenceDiagram
+    participant U as Customer
+    participant API as FastAPI
+    participant DB as PostgreSQL
+    U->>API: POST /flights/{id}/holds (seat_number)
+    API->>DB: SELECT seat FOR UPDATE + upsert seat_holds (TTL 5m)
+    DB-->>API: Hold acquired
+    U->>API: POST /bookings (Idempotency-Key)
+    API->>DB: Check idempotency_records -> Lock seat FOR UPDATE
+    DB-->>API: Insert bookings (PNR + price_paid) + delete hold + save idempotency key
+    API-->>U: 201 Created + Boarding Pass PNR
+```
 
-1. Copy `.env.example` to `.env` and set a long random `SECRET_KEY`.
-2. Run `docker compose up --build`.
-3. Open `http://localhost:8000/docs` for the interactive API.
-4. Register a customer at `/auth/register`. Create an admin with the `create-admin` CLI command described below, then use `/admin` endpoints to create flights.
+---
 
-For a local Python environment, install `requirements.txt`, start PostgreSQL, then run `alembic upgrade head` and `uvicorn app.main:app --reload`.
+## Project Structure
 
-## Seed sample data and create an admin
+```text
+├── app/
+│   ├── api/                 # FastAPI routers (auth, flights, bookings, admin, deps)
+│   ├── services/            # Transactional reservation, hold, PNR & idempotency logic
+│   ├── static/              # Interactive Web Console (HTML/CSS/JS)
+│   ├── config.py            # Pydantic settings
+│   ├── database.py          # SQLAlchemy 2 engine & session management
+│   ├── main.py              # App entrypoint, middleware, /health & UI mount
+│   ├── models.py            # ORM models & constraints
+│   ├── schemas.py           # Pydantic v2 request/response contracts
+│   ├── security.py          # JWT & bcrypt helpers
+│   └── seed.py              # Idempotent sample airports, flights & demo users
+├── migrations/              # Alembic schema migrations
+├── tests/                   # API, feature, and multi-threaded concurrency tests
+├── .github/workflows/ci.yml # GitHub Actions CI pipeline
+├── docker-compose.yml       # PostgreSQL 16 + FastAPI service
+└── Dockerfile
+```
 
-Run `python -m app.seed` after the migration to add sample airports and a sample flight. The seed command is safe to rerun. Create an admin with `python -m app.seed --create-admin admin@example.com 'ChangeMe123!'`; this is intentionally a local developer command, while public registration always creates customer accounts.
+---
 
-## Tests
+## Quick Start
 
-Run `pytest`. The suite covers registration/login, flight search, admin access, booking, cancellation, invalid seats, and duplicate booking attempts. SQLite is used for test isolation; the row lock itself is PostgreSQL behavior, and the database uniqueness constraint protects concurrent production requests.
+### Option 1: Docker Compose (PostgreSQL 16 + FastAPI)
 
-## API outline
+1. Copy `.env.example` to `.env` and set a strong `SECRET_KEY`.
+2. Start the stack:
+   ```bash
+   docker compose up --build
+   ```
+3. Open:
+   - **Web Console**: `http://localhost:8000/` (includes 1-click Demo Customer & Demo Admin sign-in)
+   - **Swagger / OpenAPI Docs**: `http://localhost:8000/docs`
 
-- `POST /auth/register`, `POST /auth/login`
-- `GET /flights?origin=JFK&destination=LAX&travel_date=2027-06-01`
-- `GET /flights/{id}/seats` to see which seat numbers are free
-- `POST /bookings`, `GET /bookings/me`, `POST /bookings/{id}/cancel`
-- `POST /admin/flights`, `PATCH /admin/flights/{id}`, `POST /admin/flights/{id}/cancel`
-- `GET /admin/flights/{id}/bookings`
+### Option 2: Local Python Environment
+
+```bash
+python -m venv .venv
+# Windows: .venv\Scripts\activate
+# macOS/Linux: source .venv/bin/activate
+pip install -r requirements.txt
+
+alembic upgrade head
+python -m app.seed
+uvicorn app.main:app --reload
+```
+
+To provision a custom admin account:
+
+```bash
+python -m app.seed --create-admin admin@example.com "ChangeMe123!"
+```
+
+---
+
+## API Reference
+
+| Method | Endpoint | Description |
+| :--- | :--- | :--- |
+| `GET` | `/` | Interactive Web Console |
+| `GET` | `/health` | Service & DB connectivity probe |
+| `POST` | `/auth/register`, `/auth/login`, `/auth/me` | Customer registration & JWT authentication |
+| `GET` | `/airports` | List supported IATA airports |
+| `GET` | `/flights` | Search scheduled flights (`origin`, `destination`, `travel_date`) |
+| `GET` | `/flights/{id}/seats`, `/flights/{id}/seat-map` | Live seat availability & cabin layout |
+| `POST` / `DELETE` | `/flights/{id}/holds` | Acquire or release a 5-minute TTL seat hold |
+| `POST` | `/bookings` | Confirm reservation (supports `Idempotency-Key` header) |
+| `GET` | `/bookings/me`, `/bookings/ref/{pnr}` | List personal trips or look up by 6-char PNR |
+| `POST` | `/bookings/{id}/cancel` | Cancel booking and release seat atomically |
+| `GET` | `/admin/analytics` | Fleet revenue, load factor, and hold metrics (Admin) |
+| `POST` / `PATCH` | `/admin/flights`, `/admin/flights/{id}/cancel` | Manage flight schedules & capacity (Admin) |
+| `GET` | `/admin/flights/{id}/bookings` | View flight passenger manifest (Admin) |
+
+---
+
+## Running Tests
+
+```bash
+pytest -v
+```
+
+The test suite (`tests/test_api.py` and `tests/test_features_and_concurrency.py`) covers:
+- Registration, JWT authentication, and RBAC enforcement
+- Flight search, admin schedule management, and cancellation rules
+- PNR generation, fare snapshot immutability, and authorization-scoped PNR lookup
+- `Idempotency-Key` replay behavior and payload-mismatch conflict rejection (`409`)
+- Seat hold exclusivity, manual release, and expired-hold eviction
+- Multi-threaded concurrent booking race condition (`ThreadPoolExecutor` + `Barrier`) verifying exactly 1 winner (`201`) and `N-1` conflicts (`409`)
